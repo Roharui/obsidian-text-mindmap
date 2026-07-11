@@ -1,0 +1,25 @@
+{
+  "name": "obsidian-mindmap",
+  "version": "1.0.0",
+  "description": "Create mind maps from text using arrow syntax (A -> B)",
+  "main": "main.js",
+  "scripts": {
+    "dev": "node esbuild.config.mjs",
+    "build": "tsc -noEmit -skipLibCheck && node esbuild.config.mjs production && cp manifest.json styles.css dist/"
+  },
+  "keywords": [
+    "obsidian",
+    "plugin",
+    "mindmap"
+  ],
+  "author": "",
+  "license": "MIT",
+  "devDependencies": {
+    "@types/node": "^16.11.6",
+    "builtin-modules": "^3.3.0",
+    "esbuild": "0.17.3",
+    "obsidian": "latest",
+    "tslib": "2.4.0",
+    "typescript": "4.9.5"
+  }
+}

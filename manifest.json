@@ -1,0 +1,10 @@
+{
+  "id": "mindmap",
+  "name": "Mind Map",
+  "version": "1.0.0",
+  "minAppVersion": "0.15.0",
+  "description": "Create mind maps from text using arrow syntax (A -> B). Just type 'apple -> frute' and see a mind map.",
+  "author": "",
+  "authorUrl": "",
+  "isDesktopOnly": false
+}
