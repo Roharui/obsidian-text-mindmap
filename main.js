@@ -28,6 +28,7 @@ __export(main_exports, {
 });
 module.exports = __toCommonJS(main_exports);
 var import_obsidian = require("obsidian");
+var VIEW_TYPE_MINDMAP = "mindmap";
 var DEFAULT_SETTINGS = {
   nodeWidth: 140,
   nodeHeight: 36,
@@ -150,7 +151,7 @@ function layoutTree(roots, settings) {
   }
   return { totalWidth, totalHeight };
 }
-function renderMindMap(roots, el, settings) {
+function renderMindMap(roots, el, settings, onDeleteNode, onRenameNode) {
   el.empty();
   el.addClass("mindmap-container");
   if (roots.length === 0) {
@@ -160,20 +161,11 @@ function renderMindMap(roots, el, settings) {
   const { totalWidth, totalHeight } = layoutTree(roots, settings);
   const { nodeWidth, nodeHeight, hGap, fontSize } = settings;
   const container = el.createDiv({ cls: "mindmap-canvas" });
-  container.style.position = "relative";
   container.style.width = `${totalWidth}px`;
   container.style.height = `${totalHeight}px`;
-  container.style.overflow = "visible";
-  container.style.margin = "10px";
   container.style.fontSize = `${fontSize}px`;
   const svg = container.createSvg("svg");
-  svg.style.position = "absolute";
-  svg.style.top = "0";
-  svg.style.left = "0";
-  svg.style.width = "100%";
-  svg.style.height = "100%";
-  svg.style.pointerEvents = "none";
-  svg.style.zIndex = "0";
+  svg.classList.add("mindmap-canvas-svg");
   svg.setAttr("width", totalWidth.toString());
   svg.setAttr("height", totalHeight.toString());
   function drawConnections(node) {
@@ -192,60 +184,452 @@ function renderMindMap(roots, el, settings) {
       path.setAttr("stroke", "#888");
       path.setAttr("stroke-width", "2");
       path.setAttr("stroke-linecap", "round");
+    }
+    for (const child of node.children) {
       drawConnections(child);
     }
   }
   for (const root of roots) {
     drawConnections(root);
   }
-  function createNodeElements(node, depth) {
+  const allNodeNames = /* @__PURE__ */ new Set();
+  function collectNames(node) {
+    allNodeNames.add(node.text);
+    for (const child of node.children) {
+      collectNames(child);
+    }
+  }
+  for (const root of roots) {
+    collectNames(root);
+  }
+  function createNodeElements(node, depth, nodeNames) {
     const nodeEl = container.createDiv({ cls: "mindmap-node" });
-    nodeEl.style.position = "absolute";
     nodeEl.style.left = `${node.x}px`;
     nodeEl.style.top = `${node.y}px`;
     nodeEl.style.width = `${nodeWidth}px`;
     nodeEl.style.height = `${nodeHeight}px`;
-    nodeEl.style.display = "flex";
-    nodeEl.style.alignItems = "center";
-    nodeEl.style.justifyContent = "center";
-    nodeEl.style.borderRadius = "8px";
-    nodeEl.style.cursor = "default";
-    nodeEl.style.zIndex = "1";
-    nodeEl.style.boxShadow = "0 1px 3px rgba(0,0,0,0.2)";
-    nodeEl.style.wordBreak = "break-word";
-    nodeEl.style.padding = "2px 8px";
-    nodeEl.style.textAlign = "center";
-    nodeEl.style.lineHeight = "1.2";
-    nodeEl.style.overflow = "hidden";
     const color = colorForDepth(depth);
     nodeEl.style.backgroundColor = color.bg;
     nodeEl.style.color = color.fg;
     const textSpan = nodeEl.createSpan({ cls: "mindmap-node-text" });
     textSpan.setText(node.text);
+    if (onRenameNode) {
+      nodeEl.addEventListener("dblclick", (e) => {
+        e.stopPropagation();
+        textSpan.style.display = "none";
+        const input = nodeEl.createEl("input", {
+          type: "text",
+          cls: "mindmap-node-edit-input"
+        });
+        input.value = node.text;
+        input.focus();
+        input.select();
+        let dropdown = null;
+        let suggestions = [];
+        let selectedIdx = -1;
+        let hasModified = false;
+        const getMatches = () => {
+          const val = input.value.trim().toLowerCase();
+          const allNames = Array.from(nodeNames).filter((n) => n !== node.text);
+          if (!val || !hasModified)
+            return allNames.slice(0, 8);
+          return allNames.filter((n) => n.toLowerCase().includes(val)).slice(0, 8);
+        };
+        const renderDropdown = () => {
+          hideDropdown();
+          suggestions = getMatches();
+          if (suggestions.length === 0)
+            return;
+          dropdown = container.createDiv({ cls: "mindmap-node-autocomplete" });
+          dropdown.style.left = `${node.x}px`;
+          dropdown.style.top = `${node.y + nodeHeight + 4}px`;
+          dropdown.style.width = `${nodeWidth}px`;
+          selectedIdx = -1;
+          suggestions.forEach((s, i) => {
+            const item = dropdown.createDiv({ cls: "mindmap-node-autocomplete-item" });
+            item.setText(s);
+            item.addEventListener("mousedown", (me) => {
+              me.preventDefault();
+              input.value = s;
+              hideDropdown();
+              input.focus();
+            });
+          });
+        };
+        const hideDropdown = () => {
+          if (dropdown) {
+            dropdown.remove();
+            dropdown = null;
+            selectedIdx = -1;
+          }
+        };
+        const highlightItem = (idx) => {
+          if (!dropdown)
+            return;
+          const items = dropdown.querySelectorAll(".mindmap-node-autocomplete-item");
+          items.forEach((item, i) => {
+            item.classList.toggle("mindmap-node-autocomplete-item-active", i === idx);
+          });
+        };
+        const finishEdit = () => {
+          hideDropdown();
+          const newText = input.value.trim();
+          input.remove();
+          textSpan.style.display = "";
+          if (newText && newText !== node.text) {
+            onRenameNode(node.text, newText);
+          }
+        };
+        input.addEventListener("input", () => {
+          hasModified = true;
+          renderDropdown();
+        });
+        input.addEventListener("blur", () => {
+          setTimeout(() => {
+            if (!dropdown || document.activeElement !== input) {
+              finishEdit();
+            }
+          }, 150);
+        });
+        input.addEventListener("keydown", (ke) => {
+          if (ke.key === "Enter") {
+            if (dropdown && selectedIdx >= 0 && selectedIdx < suggestions.length) {
+              ke.preventDefault();
+              input.value = suggestions[selectedIdx];
+              hideDropdown();
+            } else {
+              finishEdit();
+            }
+          } else if (ke.key === "Escape") {
+            if (dropdown) {
+              hideDropdown();
+            } else {
+              input.value = node.text;
+              finishEdit();
+            }
+          } else if (ke.key === "ArrowDown") {
+            ke.preventDefault();
+            if (dropdown && suggestions.length > 0) {
+              selectedIdx = Math.min(selectedIdx + 1, suggestions.length - 1);
+              highlightItem(selectedIdx);
+            } else {
+              hasModified = false;
+              renderDropdown();
+            }
+          } else if (ke.key === "ArrowUp") {
+            ke.preventDefault();
+            if (dropdown && suggestions.length > 0) {
+              selectedIdx = Math.max(selectedIdx - 1, 0);
+              highlightItem(selectedIdx);
+            }
+          } else if (ke.key === "Tab") {
+            if (dropdown && selectedIdx >= 0 && selectedIdx < suggestions.length) {
+              ke.preventDefault();
+              input.value = suggestions[selectedIdx];
+              hideDropdown();
+            }
+          }
+          ke.stopPropagation();
+        });
+        renderDropdown();
+      });
+    }
+    if (onDeleteNode) {
+      const deleteBtn = nodeEl.createDiv({ cls: "mindmap-node-delete" });
+      deleteBtn.setText("\xD7");
+      deleteBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        onDeleteNode(node.text);
+      });
+    }
     for (const child of node.children) {
-      createNodeElements(child, depth + 1);
+      createNodeElements(child, depth + 1, nodeNames);
     }
   }
   for (const root of roots) {
-    createNodeElements(root, 0);
+    createNodeElements(root, 0, allNodeNames);
   }
+  requestAnimationFrame(() => {
+    el.scrollLeft = Math.max(0, (el.scrollWidth - el.clientWidth) / 2);
+    el.scrollTop = Math.max(0, (el.scrollHeight - el.clientHeight) / 2);
+  });
 }
+var MindMapView = class extends import_obsidian.TextFileView {
+  constructor() {
+    super(...arguments);
+    this.source = "";
+    this.displayEl = null;
+    this.textareaEl = null;
+    this.editMode = false;
+    this.saveTimeout = null;
+  }
+  get settings() {
+    var _a;
+    const plugin = this.app.plugins.plugins["obsidian-mindmap"];
+    return (_a = plugin == null ? void 0 : plugin.settings) != null ? _a : DEFAULT_SETTINGS;
+  }
+  getViewType() {
+    return VIEW_TYPE_MINDMAP;
+  }
+  getDisplayText() {
+    var _a, _b;
+    return (_b = (_a = this.file) == null ? void 0 : _a.name) != null ? _b : "Untitled";
+  }
+  getIcon() {
+    return "dot-network";
+  }
+  getViewData() {
+    var _a, _b;
+    return (_b = (_a = this.textareaEl) == null ? void 0 : _a.value) != null ? _b : this.source;
+  }
+  setViewData(data, clear) {
+    this.source = data;
+    if (!this.displayEl) {
+      this.buildUI();
+    }
+    if (this.textareaEl) {
+      this.textareaEl.value = data;
+    }
+    this.render();
+  }
+  clear() {
+    this.source = "";
+    this.displayEl = null;
+    this.textareaEl = null;
+    if (this.saveTimeout) {
+      clearTimeout(this.saveTimeout);
+    }
+  }
+  async onOpen() {
+    this.addAction("pencil", "Edit text", () => this.toggleEditMode());
+  }
+  async onClose() {
+    this.displayEl = null;
+    this.textareaEl = null;
+    if (this.saveTimeout) {
+      clearTimeout(this.saveTimeout);
+    }
+  }
+  toggleEditMode() {
+    this.editMode = !this.editMode;
+    this.buildUI();
+    if (this.editMode && this.textareaEl) {
+      this.textareaEl.value = this.source;
+      this.textareaEl.focus();
+    }
+  }
+  buildUI() {
+    const container = this.contentEl;
+    container.empty();
+    container.addClass("mindmap-view-container");
+    if (this.editMode) {
+      container.removeClass("mindmap-view-container-view");
+      const inputPane = container.createDiv({ cls: "mindmap-input-pane" });
+      const header = inputPane.createDiv({ cls: "mindmap-input-header" });
+      header.createEl("h4", { text: "Source Text" });
+      const closeBtn = header.createEl("button", { text: "Done" });
+      closeBtn.addClass("mod-cta");
+      closeBtn.addEventListener("click", () => this.toggleEditMode());
+      this.textareaEl = inputPane.createEl("textarea", {
+        cls: "mindmap-input-textarea",
+        attr: {
+          placeholder: "Enter mind map text using arrow syntax:\n\nRoot -> Child A\nRoot -> Child B -> Grandchild\nChild B -> Grandchild 2"
+        }
+      });
+      this.textareaEl.value = this.source;
+      this.textareaEl.addEventListener("input", () => {
+        var _a, _b;
+        this.source = (_b = (_a = this.textareaEl) == null ? void 0 : _a.value) != null ? _b : "";
+        this.render();
+        this.debouncedSave();
+      });
+      this.displayEl = container.createDiv({
+        cls: "mindmap-display-pane mindmap-display-pane-edit"
+      });
+    } else {
+      this.textareaEl = null;
+      container.addClass("mindmap-view-container-view");
+      this.displayEl = container.createDiv({
+        cls: "mindmap-display-pane mindmap-display-pane-view"
+      });
+      const inputRow = container.createDiv({ cls: "mindmap-add-node-row" });
+      const addInput = inputRow.createEl("input", {
+        type: "text",
+        placeholder: "Parent -> Child",
+        cls: "mindmap-add-node-input"
+      });
+      const addBtn = inputRow.createEl("button", {
+        text: "Add",
+        cls: "mod-cta mindmap-add-node-btn"
+      });
+      const handleAdd = () => {
+        const value = addInput.value.trim();
+        if (!value)
+          return;
+        this.source = this.source ? this.source + "\n" + value : value;
+        addInput.value = "";
+        this.render();
+        this.debouncedSave();
+      };
+      let addDropdown = null;
+      let addSuggestions = [];
+      let addSelectedIdx = -1;
+      const getNodeNames = () => {
+        const roots = parseMindMap(this.source);
+        const names = /* @__PURE__ */ new Set();
+        function collect(n) {
+          names.add(n.text);
+          for (const c of n.children)
+            collect(c);
+        }
+        for (const r of roots)
+          collect(r);
+        return Array.from(names);
+      };
+      const getCurrentSegment = () => {
+        const val = addInput.value;
+        const lastArrow = val.lastIndexOf("->");
+        return lastArrow >= 0 ? val.substring(lastArrow + 2).trim() : val.trim();
+      };
+      const renderAddDropdown = () => {
+        hideAddDropdown();
+        const segment = getCurrentSegment().toLowerCase();
+        const allNames = getNodeNames();
+        addSuggestions = segment ? allNames.filter((n) => n.toLowerCase().includes(segment)).slice(0, 8) : allNames.slice(0, 8);
+        if (addSuggestions.length === 0)
+          return;
+        addDropdown = container.createDiv({ cls: "mindmap-add-autocomplete" });
+        const inputRect = inputRow.getBoundingClientRect();
+        const containerRect = container.getBoundingClientRect();
+        addDropdown.style.left = `${inputRect.left - containerRect.left}px`;
+        addDropdown.style.top = `${inputRect.bottom - containerRect.top + 2}px`;
+        addDropdown.style.width = `${inputRow.offsetWidth}px`;
+        addSelectedIdx = -1;
+        addSuggestions.forEach((s, i) => {
+          const item = addDropdown.createDiv({ cls: "mindmap-add-autocomplete-item" });
+          item.setText(s);
+          item.addEventListener("mousedown", (me) => {
+            me.preventDefault();
+            const val = addInput.value;
+            const lastArrow = val.lastIndexOf("->");
+            addInput.value = lastArrow >= 0 ? val.substring(0, lastArrow + 2) + " " + s : s;
+            hideAddDropdown();
+            addInput.focus();
+          });
+        });
+      };
+      const hideAddDropdown = () => {
+        if (addDropdown) {
+          addDropdown.remove();
+          addDropdown = null;
+          addSelectedIdx = -1;
+        }
+      };
+      const highlightAddItem = (idx) => {
+        if (!addDropdown)
+          return;
+        const items = addDropdown.querySelectorAll(".mindmap-add-autocomplete-item");
+        items.forEach((item, i) => {
+          item.classList.toggle("mindmap-add-autocomplete-item-active", i === idx);
+        });
+      };
+      addInput.addEventListener("input", renderAddDropdown);
+      addInput.addEventListener("blur", () => {
+        setTimeout(hideAddDropdown, 150);
+      });
+      addInput.addEventListener("focus", renderAddDropdown);
+      addInput.addEventListener("keydown", (e) => {
+        if (e.key === "Enter") {
+          if (addDropdown && addSelectedIdx >= 0 && addSelectedIdx < addSuggestions.length) {
+            e.preventDefault();
+            const val = addInput.value;
+            const lastArrow = val.lastIndexOf("->");
+            addInput.value = lastArrow >= 0 ? val.substring(0, lastArrow + 2) + " " + addSuggestions[addSelectedIdx] : addSuggestions[addSelectedIdx];
+            hideAddDropdown();
+          } else {
+            handleAdd();
+          }
+        } else if (e.key === "Escape") {
+          if (addDropdown) {
+            hideAddDropdown();
+          }
+        } else if (e.key === "ArrowDown") {
+          e.preventDefault();
+          if (addDropdown && addSuggestions.length > 0) {
+            addSelectedIdx = Math.min(addSelectedIdx + 1, addSuggestions.length - 1);
+            highlightAddItem(addSelectedIdx);
+          } else {
+            renderAddDropdown();
+          }
+        } else if (e.key === "ArrowUp") {
+          e.preventDefault();
+          if (addDropdown && addSuggestions.length > 0) {
+            addSelectedIdx = Math.max(addSelectedIdx - 1, 0);
+            highlightAddItem(addSelectedIdx);
+          }
+        } else if (e.key === "Tab") {
+          if (addDropdown && addSelectedIdx >= 0 && addSelectedIdx < addSuggestions.length) {
+            e.preventDefault();
+            const val = addInput.value;
+            const lastArrow = val.lastIndexOf("->");
+            addInput.value = lastArrow >= 0 ? val.substring(0, lastArrow + 2) + " " + addSuggestions[addSelectedIdx] : addSuggestions[addSelectedIdx];
+            hideAddDropdown();
+          }
+        }
+      });
+      addBtn.addEventListener("click", handleAdd);
+    }
+    this.render();
+  }
+  debouncedSave() {
+    if (this.saveTimeout)
+      clearTimeout(this.saveTimeout);
+    this.saveTimeout = window.setTimeout(() => {
+      this.requestSave();
+    }, 500);
+  }
+  render() {
+    if (!this.displayEl)
+      return;
+    const roots = parseMindMap(this.source);
+    renderMindMap(roots, this.displayEl, this.settings, (nodeText) => {
+      this.deleteNode(nodeText);
+    }, (oldText, newText) => {
+      this.renameNode(oldText, newText);
+    });
+  }
+  deleteNode(nodeText) {
+    const lines = this.source.split("\n");
+    const filtered = lines.filter((line) => {
+      const parts = line.split("->").map((s) => s.trim());
+      return !parts.includes(nodeText);
+    });
+    this.source = filtered.join("\n");
+    this.render();
+    this.debouncedSave();
+  }
+  renameNode(oldText, newText) {
+    const lines = this.source.split("\n");
+    const updated = lines.map((line) => {
+      const parts = line.split("->").map((s) => s.trim());
+      const newParts = parts.map((p) => p === oldText ? newText : p);
+      return newParts.join(" -> ");
+    });
+    this.source = updated.join("\n");
+    this.render();
+    this.debouncedSave();
+  }
+};
 var MindMapPlugin = class extends import_obsidian.Plugin {
   async onload() {
     await this.loadSettings();
-    this.registerMarkdownCodeBlockProcessor("mindmap", (source, el, ctx) => {
-      const roots = parseMindMap(source);
-      renderMindMap(roots, el, this.settings);
-    });
+    this.registerExtensions(["mindmap"], VIEW_TYPE_MINDMAP);
+    this.registerView(VIEW_TYPE_MINDMAP, (leaf) => new MindMapView(leaf));
     this.addCommand({
-      id: "insert-mindmap-block",
-      name: "Insert mind map block",
-      editorCallback: (editor, view) => {
-        const cursor = editor.getCursor();
-        editor.replaceRange(
-          "```mindmap\nRoot -> Child A\nRoot -> Child B\n```\n",
-          cursor
-        );
+      id: "new-mindmap",
+      name: "Create new mind map",
+      callback: async () => {
+        await this.newMindMap();
       }
     });
     this.addCommand({
@@ -266,10 +650,39 @@ var MindMapPlugin = class extends import_obsidian.Plugin {
       }
     });
     this.addSettingTab(new MindMapSettingTab(this.app, this));
+    this.addRibbonIcon("dot-network", "Create new mind map", () => {
+      this.newMindMap();
+    });
+    this.registerEvent(
+      this.app.workspace.on("file-menu", (menu, file) => {
+        menu.addItem((item) => {
+          item.setTitle("New mind map").setIcon("dot-network").onClick(() => this.newMindMap());
+        });
+      })
+    );
     console.log("Mind Map Plugin loaded");
   }
   onunload() {
+    this.app.workspace.detachLeavesOfType(VIEW_TYPE_MINDMAP);
     console.log("Mind Map Plugin unloaded");
+  }
+  async newMindMap() {
+    let index = 1;
+    let filename = `Untitled.mindmap`;
+    while (this.app.vault.getAbstractFileByPath(filename)) {
+      filename = `Untitled ${index}.mindmap`;
+      index++;
+    }
+    const file = await this.app.vault.create(
+      filename,
+      "Root -> Child A\nRoot -> Child B -> Grandchild\nChild B -> Grandchild 2"
+    );
+    const leaf = this.app.workspace.getLeaf();
+    await leaf.openFile(file, { state: { mode: "source" } });
+    const view = leaf.view;
+    if (view && view.setViewData) {
+      view.setViewData("Root -> Child A\nRoot -> Child B -> Grandchild\nChild B -> Grandchild 2", false);
+    }
   }
   async loadSettings() {
     this.settings = Object.assign({}, DEFAULT_SETTINGS, await this.loadData());
@@ -294,17 +707,12 @@ var MindMapModal = class extends import_obsidian.Modal {
       text: "Root -> Child A\nRoot -> Child B -> Grandchild\nChild B -> Grandchild 2"
     });
     const textarea = contentEl.createEl("textarea", {
-      cls: "mindmap-input",
+      cls: "mindmap-input mindmap-modal-textarea",
       attr: {
-        rows: "12",
-        style: "width: 100%; font-family: monospace; padding: 8px; margin-top: 8px; border-radius: 4px; border: 1px solid var(--background-modifier-border);"
+        rows: "12"
       }
     });
     const buttonContainer = contentEl.createDiv({ cls: "mindmap-modal-buttons" });
-    buttonContainer.style.display = "flex";
-    buttonContainer.style.justifyContent = "flex-end";
-    buttonContainer.style.gap = "8px";
-    buttonContainer.style.marginTop = "12px";
     const cancelBtn = buttonContainer.createEl("button", { text: "Cancel" });
     cancelBtn.addEventListener("click", () => this.close());
     const submitBtn = buttonContainer.createEl("button", {

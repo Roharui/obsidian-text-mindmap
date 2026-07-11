@@ -188,7 +188,8 @@ function renderMindMap(
   roots: MindMapNode[],
   el: HTMLElement,
   settings: MindMapSettings,
-  onDeleteNode?: (nodeText: string) => void
+  onDeleteNode?: (nodeText: string) => void,
+  onRenameNode?: (oldText: string, newText: string) => void
 ) {
   el.empty();
   el.addClass("mindmap-container");
@@ -240,7 +241,18 @@ function renderMindMap(
     drawConnections(root);
   }
 
-  function createNodeElements(node: MindMapNode, depth: number) {
+  const allNodeNames = new Set<string>();
+  function collectNames(node: MindMapNode) {
+    allNodeNames.add(node.text);
+    for (const child of node.children) {
+      collectNames(child);
+    }
+  }
+  for (const root of roots) {
+    collectNames(root);
+  }
+
+  function createNodeElements(node: MindMapNode, depth: number, nodeNames: Set<string>) {
     const nodeEl = container.createDiv({ cls: "mindmap-node" });
     nodeEl.style.left = `${node.x}px`;
     nodeEl.style.top = `${node.y}px`;
@@ -254,6 +266,141 @@ function renderMindMap(
     const textSpan = nodeEl.createSpan({ cls: "mindmap-node-text" });
     textSpan.setText(node.text);
 
+    if (onRenameNode) {
+      nodeEl.addEventListener("dblclick", (e: MouseEvent) => {
+        e.stopPropagation();
+        textSpan.style.display = "none";
+
+        const input = nodeEl.createEl("input", {
+          type: "text",
+          cls: "mindmap-node-edit-input",
+        });
+        input.value = node.text;
+        input.focus();
+        input.select();
+
+        let dropdown: HTMLElement | null = null;
+        let suggestions: string[] = [];
+        let selectedIdx = -1;
+        let hasModified = false;
+
+        const getMatches = (): string[] => {
+          const val = input.value.trim().toLowerCase();
+          const allNames = Array.from(nodeNames).filter((n) => n !== node.text);
+          if (!val || !hasModified) return allNames.slice(0, 8);
+          return allNames
+            .filter((n) => n.toLowerCase().includes(val))
+            .slice(0, 8);
+        };
+
+        const renderDropdown = () => {
+          hideDropdown();
+          suggestions = getMatches();
+          if (suggestions.length === 0) return;
+
+          dropdown = container.createDiv({ cls: "mindmap-node-autocomplete" });
+          dropdown.style.left = `${node.x}px`;
+          dropdown.style.top = `${node.y + nodeHeight + 4}px`;
+          dropdown.style.width = `${nodeWidth}px`;
+          selectedIdx = -1;
+
+          suggestions.forEach((s, i) => {
+            const item = dropdown!.createDiv({ cls: "mindmap-node-autocomplete-item" });
+            item.setText(s);
+            item.addEventListener("mousedown", (me: MouseEvent) => {
+              me.preventDefault();
+              input.value = s;
+              hideDropdown();
+              input.focus();
+            });
+          });
+        };
+
+        const hideDropdown = () => {
+          if (dropdown) {
+            dropdown.remove();
+            dropdown = null;
+            selectedIdx = -1;
+          }
+        };
+
+        const highlightItem = (idx: number) => {
+          if (!dropdown) return;
+          const items = dropdown.querySelectorAll(".mindmap-node-autocomplete-item");
+          items.forEach((item, i) => {
+            (item as HTMLElement).classList.toggle("mindmap-node-autocomplete-item-active", i === idx);
+          });
+        };
+
+        const finishEdit = () => {
+          hideDropdown();
+          const newText = input.value.trim();
+          input.remove();
+          textSpan.style.display = "";
+
+          if (newText && newText !== node.text) {
+            onRenameNode(node.text, newText);
+          }
+        };
+
+        input.addEventListener("input", () => {
+          hasModified = true;
+          renderDropdown();
+        });
+
+        input.addEventListener("blur", () => {
+          setTimeout(() => {
+            if (!dropdown || document.activeElement !== input) {
+              finishEdit();
+            }
+          }, 150);
+        });
+
+        input.addEventListener("keydown", (ke: KeyboardEvent) => {
+          if (ke.key === "Enter") {
+            if (dropdown && selectedIdx >= 0 && selectedIdx < suggestions.length) {
+              ke.preventDefault();
+              input.value = suggestions[selectedIdx];
+              hideDropdown();
+            } else {
+              finishEdit();
+            }
+          } else if (ke.key === "Escape") {
+            if (dropdown) {
+              hideDropdown();
+            } else {
+              input.value = node.text;
+              finishEdit();
+            }
+          } else if (ke.key === "ArrowDown") {
+            ke.preventDefault();
+            if (dropdown && suggestions.length > 0) {
+              selectedIdx = Math.min(selectedIdx + 1, suggestions.length - 1);
+              highlightItem(selectedIdx);
+            } else {
+              hasModified = false;
+              renderDropdown();
+            }
+          } else if (ke.key === "ArrowUp") {
+            ke.preventDefault();
+            if (dropdown && suggestions.length > 0) {
+              selectedIdx = Math.max(selectedIdx - 1, 0);
+              highlightItem(selectedIdx);
+            }
+          } else if (ke.key === "Tab") {
+            if (dropdown && selectedIdx >= 0 && selectedIdx < suggestions.length) {
+              ke.preventDefault();
+              input.value = suggestions[selectedIdx];
+              hideDropdown();
+            }
+          }
+          ke.stopPropagation();
+        });
+
+        renderDropdown();
+      });
+    }
+
     if (onDeleteNode) {
       const deleteBtn = nodeEl.createDiv({ cls: "mindmap-node-delete" });
       deleteBtn.setText("×");
@@ -264,13 +411,18 @@ function renderMindMap(
     }
 
     for (const child of node.children) {
-      createNodeElements(child, depth + 1);
+      createNodeElements(child, depth + 1, nodeNames);
     }
   }
 
   for (const root of roots) {
-    createNodeElements(root, 0);
+    createNodeElements(root, 0, allNodeNames);
   }
+
+  requestAnimationFrame(() => {
+    el.scrollLeft = Math.max(0, (el.scrollWidth - el.clientWidth) / 2);
+    el.scrollTop = Math.max(0, (el.scrollHeight - el.clientHeight) / 2);
+  });
 }
 
 class MindMapView extends TextFileView {
@@ -408,12 +560,127 @@ class MindMapView extends TextFileView {
         this.debouncedSave();
       };
 
-      addBtn.addEventListener("click", handleAdd);
+      let addDropdown: HTMLElement | null = null;
+      let addSuggestions: string[] = [];
+      let addSelectedIdx = -1;
+
+      const getNodeNames = (): string[] => {
+        const roots = parseMindMap(this.source);
+        const names = new Set<string>();
+        function collect(n: MindMapNode) {
+          names.add(n.text);
+          for (const c of n.children) collect(c);
+        }
+        for (const r of roots) collect(r);
+        return Array.from(names);
+      };
+
+      const getCurrentSegment = (): string => {
+        const val = addInput.value;
+        const lastArrow = val.lastIndexOf("->");
+        return lastArrow >= 0 ? val.substring(lastArrow + 2).trim() : val.trim();
+      };
+
+      const renderAddDropdown = () => {
+        hideAddDropdown();
+        const segment = getCurrentSegment().toLowerCase();
+        const allNames = getNodeNames();
+        addSuggestions = segment
+          ? allNames.filter((n) => n.toLowerCase().includes(segment)).slice(0, 8)
+          : allNames.slice(0, 8);
+        if (addSuggestions.length === 0) return;
+
+        addDropdown = container.createDiv({ cls: "mindmap-add-autocomplete" });
+        const inputRect = inputRow.getBoundingClientRect();
+        const containerRect = container.getBoundingClientRect();
+        addDropdown.style.left = `${inputRect.left - containerRect.left}px`;
+        addDropdown.style.top = `${inputRect.bottom - containerRect.top + 2}px`;
+        addDropdown.style.width = `${inputRow.offsetWidth}px`;
+        addSelectedIdx = -1;
+
+        addSuggestions.forEach((s, i) => {
+          const item = addDropdown!.createDiv({ cls: "mindmap-add-autocomplete-item" });
+          item.setText(s);
+          item.addEventListener("mousedown", (me: MouseEvent) => {
+            me.preventDefault();
+            const val = addInput.value;
+            const lastArrow = val.lastIndexOf("->");
+            addInput.value = lastArrow >= 0
+              ? val.substring(0, lastArrow + 2) + " " + s
+              : s;
+            hideAddDropdown();
+            addInput.focus();
+          });
+        });
+      };
+
+      const hideAddDropdown = () => {
+        if (addDropdown) {
+          addDropdown.remove();
+          addDropdown = null;
+          addSelectedIdx = -1;
+        }
+      };
+
+      const highlightAddItem = (idx: number) => {
+        if (!addDropdown) return;
+        const items = addDropdown.querySelectorAll(".mindmap-add-autocomplete-item");
+        items.forEach((item, i) => {
+          (item as HTMLElement).classList.toggle("mindmap-add-autocomplete-item-active", i === idx);
+        });
+      };
+
+      addInput.addEventListener("input", renderAddDropdown);
+      addInput.addEventListener("blur", () => {
+        setTimeout(hideAddDropdown, 150);
+      });
+      addInput.addEventListener("focus", renderAddDropdown);
+
       addInput.addEventListener("keydown", (e: KeyboardEvent) => {
         if (e.key === "Enter") {
-          handleAdd();
+          if (addDropdown && addSelectedIdx >= 0 && addSelectedIdx < addSuggestions.length) {
+            e.preventDefault();
+            const val = addInput.value;
+            const lastArrow = val.lastIndexOf("->");
+            addInput.value = lastArrow >= 0
+              ? val.substring(0, lastArrow + 2) + " " + addSuggestions[addSelectedIdx]
+              : addSuggestions[addSelectedIdx];
+            hideAddDropdown();
+          } else {
+            handleAdd();
+          }
+        } else if (e.key === "Escape") {
+          if (addDropdown) {
+            hideAddDropdown();
+          }
+        } else if (e.key === "ArrowDown") {
+          e.preventDefault();
+          if (addDropdown && addSuggestions.length > 0) {
+            addSelectedIdx = Math.min(addSelectedIdx + 1, addSuggestions.length - 1);
+            highlightAddItem(addSelectedIdx);
+          } else {
+            renderAddDropdown();
+          }
+        } else if (e.key === "ArrowUp") {
+          e.preventDefault();
+          if (addDropdown && addSuggestions.length > 0) {
+            addSelectedIdx = Math.max(addSelectedIdx - 1, 0);
+            highlightAddItem(addSelectedIdx);
+          }
+        } else if (e.key === "Tab") {
+          if (addDropdown && addSelectedIdx >= 0 && addSelectedIdx < addSuggestions.length) {
+            e.preventDefault();
+            const val = addInput.value;
+            const lastArrow = val.lastIndexOf("->");
+            addInput.value = lastArrow >= 0
+              ? val.substring(0, lastArrow + 2) + " " + addSuggestions[addSelectedIdx]
+              : addSuggestions[addSelectedIdx];
+            hideAddDropdown();
+          }
         }
       });
+
+      addBtn.addEventListener("click", handleAdd);
     }
 
     this.render();
@@ -431,6 +698,8 @@ class MindMapView extends TextFileView {
     const roots = parseMindMap(this.source);
     renderMindMap(roots, this.displayEl, this.settings, (nodeText: string) => {
       this.deleteNode(nodeText);
+    }, (oldText: string, newText: string) => {
+      this.renameNode(oldText, newText);
     });
   }
 
@@ -443,6 +712,20 @@ class MindMapView extends TextFileView {
       return !parts.includes(nodeText);
     });
     this.source = filtered.join("\n");
+    this.render();
+    this.debouncedSave();
+  }
+
+  private renameNode(oldText: string, newText: string) {
+    const lines = this.source.split("\n");
+    const updated = lines.map((line) => {
+      const parts = line
+        .split("->")
+        .map((s) => s.trim());
+      const newParts = parts.map((p) => (p === oldText ? newText : p));
+      return newParts.join(" -> ");
+    });
+    this.source = updated.join("\n");
     this.render();
     this.debouncedSave();
   }
